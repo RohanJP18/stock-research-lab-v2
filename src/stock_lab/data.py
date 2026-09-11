@@ -74,6 +74,8 @@ class SyntheticDataProvider(DataProvider):
 class YFinanceDataProvider(DataProvider):
     auto_adjust: bool = True
     batch_size: int = 100
+    request_timeout_seconds: int = 20
+    batch_retries: int = 2
     last_failures: dict[str, str] = field(default_factory=dict)
 
     def get_price_history(self, symbols: Iterable[str], lookback_days: int) -> PriceHistory:
@@ -90,40 +92,38 @@ class YFinanceDataProvider(DataProvider):
         for start in range(0, len(requested), batch_size):
             batch = requested[start : start + batch_size]
             try:
+                frame = self._download_batch(yf, batch, period)
+                for symbol in batch:
+                    self._add_history(histories, frame, symbol)
+            except Exception as exc:
+                for symbol in batch:
+                    self.last_failures[symbol] = f"batch_download_failed:{exc}"
+        for symbol in requested:
+            if symbol not in histories and symbol not in self.last_failures:
+                self.last_failures[symbol] = "no_usable_history"
+        return histories
+
+    def _download_batch(self, yf, symbols: list[str], period: str) -> pd.DataFrame:
+        last_error: Exception | None = None
+        tickers = symbols if len(symbols) > 1 else symbols[0]
+        for _ in range(max(1, int(self.batch_retries))):
+            try:
                 frame = yf.download(
-                    batch if len(batch) > 1 else batch[0],
+                    tickers,
                     period=period,
                     interval="1d",
                     auto_adjust=self.auto_adjust,
                     progress=False,
                     threads=False,
                     group_by="column",
+                    timeout=self.request_timeout_seconds,
                 )
-                if frame.empty:
-                    raise ValueError("empty_download")
-                for symbol in batch:
-                    self._add_history(histories, frame, symbol)
+                if not frame.empty:
+                    return frame
+                last_error = ValueError("empty_download")
             except Exception as exc:
-                for symbol in batch:
-                    try:
-                        frame = yf.download(
-                            symbol,
-                            period=period,
-                            interval="1d",
-                            auto_adjust=self.auto_adjust,
-                            progress=False,
-                            threads=False,
-                            group_by="column",
-                        )
-                        if frame.empty:
-                            raise ValueError("empty_download")
-                        self._add_history(histories, frame, symbol)
-                    except Exception as single_exc:
-                        self.last_failures[symbol] = str(single_exc or exc)
-        for symbol in requested:
-            if symbol not in histories and symbol not in self.last_failures:
-                self.last_failures[symbol] = "no_usable_history"
-        return histories
+                last_error = exc
+        raise RuntimeError(str(last_error or "batch_download_failed"))
 
     def _add_history(self, histories: PriceHistory, frame: pd.DataFrame, symbol: str) -> None:
         try:
