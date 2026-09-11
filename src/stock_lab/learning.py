@@ -69,11 +69,32 @@ class SignalWeightLearner:
         latest = self.history[-1]
         if not latest.get("eligible_for_promotion"):
             return False
+        if not latest.get("offline_backtest_passed") or not latest.get("walk_forward_passed"):
+            latest["promotion_blocker"] = "offline and walk-forward review must pass"
+            return False
         self.weights = dict(latest["suggested_weights"])
         self._normalize()
         latest["promoted"] = True
         latest["weights"] = self.weights.copy()
         return True
+
+    def review_latest(
+        self,
+        offline_backtest_passed: bool,
+        walk_forward_passed: bool,
+        notes: str = "",
+    ) -> Dict[str, object]:
+        if not self.history:
+            raise ValueError("No learning history to review")
+        latest = self.history[-1]
+        latest["offline_backtest_passed"] = bool(offline_backtest_passed)
+        latest["walk_forward_passed"] = bool(walk_forward_passed)
+        latest["review_notes"] = notes
+        if latest["offline_backtest_passed"] and latest["walk_forward_passed"]:
+            latest.pop("promotion_blocker", None)
+        else:
+            latest["promotion_blocker"] = "offline and walk-forward review must pass"
+        return latest
 
     def _normalize(self) -> None:
         self.weights = self._normalized(self.weights)

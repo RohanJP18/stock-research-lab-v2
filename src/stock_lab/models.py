@@ -31,6 +31,8 @@ class RunConfig:
     cash_reserve_pct: float = 0.10
     max_sector_exposure_pct: float = 0.40
     max_correlated_exposure_pct: float = 0.50
+    allocation_model: str = "score_bucket"
+    require_fresh_data: bool = False
     regime_deployment_caps: Dict[str, float] = field(
         default_factory=lambda: {
             "strong": 200.0,
@@ -43,6 +45,17 @@ class RunConfig:
 
 
 @dataclass
+class PortfolioPosition:
+    symbol: str
+    market_value: float
+    sector: str = "Unknown"
+    correlation_group: str = "Unknown"
+    entry_price: Optional[float] = None
+    opened_at: str = ""
+    quantity: Optional[float] = None
+
+
+@dataclass
 class PortfolioSnapshot:
     account_value: float
     buying_power: float
@@ -50,10 +63,12 @@ class PortfolioSnapshot:
     equity_value: float = 0.0
     options_value: float = 0.0
     account_mask: str = "DEMO"
+    positions: List[PortfolioPosition] = field(default_factory=list)
 
 
 @dataclass
 class CatalystRecord:
+    event_type: str = "unknown"
     earnings_surprise: str = "unknown"
     guidance_revision: str = "unknown"
     analyst_revision_30d: int = 0
@@ -61,6 +76,8 @@ class CatalystRecord:
     sector_strength: str = "neutral"
     catalyst_age_days: int = 999
     source_confidence: str = "medium"
+    source_title: str = ""
+    source_url: str = ""
 
     def score(self) -> float:
         score = 50.0
@@ -125,6 +142,16 @@ class CandidateScore:
     exit_plan: str
     backtest_return: Optional[float] = None
     backtest_max_drawdown: Optional[float] = None
+    backtest_trades: int = 0
+    backtest_win_rate: float = 0.0
+    backtest_profit_factor: float = 0.0
+    backtest_excess_return: Optional[float] = None
+    backtest_positive_window_ratio: float = 0.0
+    backtest_avg_window_return: float = 0.0
+    backtest_worst_window_return: float = 0.0
+    backtest_analytics: Dict[str, object] = field(default_factory=dict)
+    validation_status: str = "unknown"
+    validation_reason: str = ""
     sector: str = "Unknown"
     correlation_group: str = "Unknown"
     catalyst_record: CatalystRecord = field(default_factory=CatalystRecord)
@@ -190,6 +217,13 @@ class ResearchReport:
     execution_approval_phrase: str
     notes: List[str]
     market_regime: Optional[MarketRegime] = None
+    audit: Dict[str, object] = field(default_factory=dict)
+    portfolio_risk: Dict[str, object] = field(default_factory=dict)
+    position_reviews: List[Dict[str, object]] = field(default_factory=list)
+    strategy_sweep: Dict[str, object] = field(default_factory=dict)
+    trade_journal_summary: Dict[str, object] = field(default_factory=dict)
+    risk_gate: Dict[str, object] = field(default_factory=dict)
+    discovery: Dict[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, object]:
         proposal_dicts = []
@@ -205,4 +239,11 @@ class ResearchReport:
             "proposals": proposal_dicts,
             "execution_approval_phrase": self.execution_approval_phrase,
             "notes": self.notes,
+            "audit": self.audit,
+            "portfolio_risk": self.portfolio_risk,
+            "position_reviews": self.position_reviews,
+            "strategy_sweep": self.strategy_sweep,
+            "trade_journal_summary": self.trade_journal_summary,
+            "risk_gate": self.risk_gate,
+            "discovery": self.discovery,
         }

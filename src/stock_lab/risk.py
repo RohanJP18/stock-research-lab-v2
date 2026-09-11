@@ -25,6 +25,7 @@ class RiskManager:
             for candidate in candidates
             if candidate.score >= self.config.min_score
             and candidate.catalyst >= candidate.exit_rules.min_catalyst_score
+            and candidate.validation_status != "fail"
         ][: self.config.target_positions]
 
         if not selected:

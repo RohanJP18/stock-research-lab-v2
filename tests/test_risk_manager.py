@@ -58,6 +58,17 @@ def test_risk_manager_rejects_candidate_already_below_catalyst_exit_threshold():
     assert risk.build_order_slate([bad], portfolio) == []
 
 
+def test_risk_manager_rejects_failed_backtest_validation():
+    cfg = RunConfig()
+    risk = RiskManager(cfg)
+    portfolio = PortfolioSnapshot(account_value=1010.0, buying_power=1010.0, cash=1010.0)
+    bad = candidate("TSLA", 90)
+    bad.validation_status = "fail"
+    bad.validation_reason = "Backtest validation failed: negative edge."
+
+    assert risk.build_order_slate([bad], portfolio) == []
+
+
 def test_risk_manager_never_exceeds_buying_power():
     cfg = RunConfig(first_week_budget=200.0, max_position_dollars=75.0)
     risk = RiskManager(cfg)

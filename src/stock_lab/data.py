@@ -6,6 +6,8 @@ from typing import Dict, Iterable, Mapping, Optional
 import numpy as np
 import pandas as pd
 
+from stock_lab.trading_calendar import TradingCalendar
+
 
 PriceHistory = Dict[str, pd.DataFrame]
 
@@ -13,6 +15,27 @@ PriceHistory = Dict[str, pd.DataFrame]
 class DataProvider:
     def get_price_history(self, symbols: Iterable[str], lookback_days: int) -> PriceHistory:
         raise NotImplementedError
+
+
+@dataclass
+class CachedDataProvider(DataProvider):
+    """Reuse one market snapshot across discovery and downstream scoring."""
+
+    provider: DataProvider
+    cache: PriceHistory = field(default_factory=dict)
+    cached_lookback_days: int = 0
+
+    def get_price_history(self, symbols: Iterable[str], lookback_days: int) -> PriceHistory:
+        requested = list(dict.fromkeys(str(symbol).strip().upper() for symbol in symbols if str(symbol).strip()))
+        if lookback_days > self.cached_lookback_days:
+            fetched = self.provider.get_price_history(requested, lookback_days)
+            self.cache.update(fetched)
+            self.cached_lookback_days = lookback_days
+        else:
+            missing = [symbol for symbol in requested if symbol not in self.cache]
+            if missing:
+                self.cache.update(self.provider.get_price_history(missing, lookback_days))
+        return {symbol: self.cache[symbol] for symbol in requested if symbol in self.cache}
 
 
 @dataclass
@@ -72,8 +95,17 @@ class YFinanceDataProvider(DataProvider):
                 continue
             close = self._series(frame, "Close", symbol)
             volume = self._series(frame, "Volume", symbol) if self._has_column(frame, "Volume") else pd.Series(0, index=frame.index)
-            histories[symbol] = pd.DataFrame({"Close": close, "Volume": volume}).dropna()
+            normalized = pd.DataFrame({"Close": close, "Volume": volume}).dropna()
+            histories[symbol] = self._drop_incomplete_session(normalized)
         return histories
+
+    def _drop_incomplete_session(self, frame: pd.DataFrame) -> pd.DataFrame:
+        state = TradingCalendar().session_state()
+        if state["is_trading_session"] and state["last_completed_session"] != state["last_session"]:
+            current_date = pd.Timestamp(state["as_of_date"]).date()
+            dates = pd.to_datetime(frame.index).date
+            return frame.loc[dates < current_date].copy()
+        return frame
 
     def _has_column(self, frame: pd.DataFrame, name: str) -> bool:
         if isinstance(frame.columns, pd.MultiIndex):
@@ -90,13 +122,39 @@ class YFinanceDataProvider(DataProvider):
         return value.astype(float)
 
 
-def validate_price_history(histories: PriceHistory, min_rows: int = 40) -> None:
+def validate_price_history(
+    histories: PriceHistory,
+    min_rows: int = 40,
+    max_staleness_days: int | None = None,
+    as_of: pd.Timestamp | None = None,
+    min_latest_date: pd.Timestamp | str | None = None,
+) -> None:
+    reference_time = (as_of or pd.Timestamp.today()).normalize()
+    required_latest = pd.Timestamp(min_latest_date).normalize() if min_latest_date is not None else None
     for symbol, frame in histories.items():
         required = {"Close", "Volume"}
         missing = required.difference(frame.columns)
         if missing:
             raise ValueError(f"{symbol} missing required columns: {sorted(missing)}")
+        if frame.index.has_duplicates:
+            raise ValueError(f"{symbol} has duplicate timestamps")
+        if not frame.index.is_monotonic_increasing:
+            raise ValueError(f"{symbol} timestamps must be sorted ascending")
+        if frame[list(required)].isna().any().any():
+            raise ValueError(f"{symbol} has missing price history values")
         if len(frame.dropna()) < min_rows:
             raise ValueError(f"{symbol} has too little data: {len(frame)} rows")
         if (frame["Close"] <= 0).any():
             raise ValueError(f"{symbol} has non-positive close prices")
+        if max_staleness_days is not None:
+            latest = pd.Timestamp(frame.index[-1]).normalize()
+            age_days = int((reference_time - latest).days)
+            if age_days > max_staleness_days:
+                raise ValueError(f"{symbol} price history is stale by {age_days} days")
+        if required_latest is not None:
+            latest = pd.Timestamp(frame.index[-1]).normalize()
+            if latest < required_latest:
+                raise ValueError(
+                    f"{symbol} price history ends at {latest.date()}, before latest required trading session "
+                    f"{required_latest.date()}"
+                )

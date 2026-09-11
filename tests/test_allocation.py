@@ -1,6 +1,6 @@
-from stock_lab.allocation import VolatilityAllocator
+from stock_lab.allocation import PyPortfolioHRPAllocator, VolatilityAllocator
 from stock_lab.data import SyntheticDataProvider
-from stock_lab.models import CandidateScore, RunConfig
+from stock_lab.models import CandidateScore, MarketRegime, RunConfig
 
 
 def candidate(symbol, score):
@@ -36,3 +36,44 @@ def test_volatility_allocator_respects_budget_and_caps():
     assert max(allocations.values()) <= 75.0
     assert set(allocations) == {"LOWVOL", "MIDVOL", "HIGHVOL"}
 
+
+def test_pyportfolio_hrp_allocator_respects_budget_caps_and_regime():
+    cfg = RunConfig(first_week_budget=200.0, max_position_dollars=75.0, target_positions=3)
+    provider = SyntheticDataProvider(
+        symbols=["TQQQ", "UPRO", "LABU"],
+        trend_overrides={"TQQQ": 0.03, "UPRO": 0.02, "LABU": 0.01},
+    )
+    histories = provider.get_price_history(["TQQQ", "UPRO", "LABU"], lookback_days=180)
+    regime = MarketRegime(label="strong", max_deployment=150.0)
+
+    allocations = PyPortfolioHRPAllocator(cfg).allocate(
+        [candidate("TQQQ", 90), candidate("UPRO", 84), candidate("LABU", 78)],
+        histories,
+        total_budget=200.0,
+        regime=regime,
+    )
+
+    assert allocations
+    assert round(sum(allocations.values()), 2) <= 150.0
+    assert max(allocations.values()) <= 75.0
+    assert set(allocations).issubset({"TQQQ", "UPRO", "LABU"})
+
+
+def test_pyportfolio_hrp_allocator_falls_back_to_score_buckets(monkeypatch):
+    cfg = RunConfig(first_week_budget=200.0, max_position_dollars=75.0, target_positions=3)
+    provider = SyntheticDataProvider(symbols=["A", "B", "C"])
+    histories = provider.get_price_history(["A", "B", "C"], lookback_days=120)
+    regime = MarketRegime(label="strong", max_deployment=200.0)
+
+    def broken_optimizer(self, selected, histories):
+        raise RuntimeError("optimizer unavailable")
+
+    monkeypatch.setattr(PyPortfolioHRPAllocator, "_optimize_weights", broken_optimizer)
+    allocations = PyPortfolioHRPAllocator(cfg).allocate(
+        [candidate("A", 90), candidate("B", 80), candidate("C", 72)],
+        histories,
+        total_budget=200.0,
+        regime=regime,
+    )
+
+    assert allocations == {"A": 75.0, "B": 60.0, "C": 40.0}
