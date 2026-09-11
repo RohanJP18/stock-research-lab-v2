@@ -82,7 +82,13 @@ class ListedEquityUniverseProvider:
         name = (record.get("Security Name") or "").strip()
         test_issue = (record.get("Test Issue") or "Y").strip().upper()
         etf = (record.get("ETF") or "N").strip().upper() == "Y"
-        if not symbol or test_issue != "N" or etf or self._is_non_equity_security(name):
+        if (
+            not symbol
+            or any(character in symbol for character in "$^= ")
+            or test_issue != "N"
+            or etf
+            or self._is_non_equity_security(name)
+        ):
             return None
         return ListedSecurity(
             symbol=self._normalize_symbol(symbol),

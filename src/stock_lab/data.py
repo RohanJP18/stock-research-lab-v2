@@ -73,7 +73,7 @@ class SyntheticDataProvider(DataProvider):
 @dataclass
 class YFinanceDataProvider(DataProvider):
     auto_adjust: bool = True
-    batch_size: int = 50
+    batch_size: int = 100
     last_failures: dict[str, str] = field(default_factory=dict)
 
     def get_price_history(self, symbols: Iterable[str], lookback_days: int) -> PriceHistory:
