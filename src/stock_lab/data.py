@@ -73,9 +73,10 @@ class SyntheticDataProvider(DataProvider):
 @dataclass
 class YFinanceDataProvider(DataProvider):
     auto_adjust: bool = True
-    batch_size: int = 100
+    batch_size: int = 200
     request_timeout_seconds: int = 20
     batch_retries: int = 2
+    threads: bool | int = False
     last_failures: dict[str, str] = field(default_factory=dict)
 
     def get_price_history(self, symbols: Iterable[str], lookback_days: int) -> PriceHistory:
@@ -114,7 +115,7 @@ class YFinanceDataProvider(DataProvider):
                     interval="1d",
                     auto_adjust=self.auto_adjust,
                     progress=False,
-                    threads=False,
+                    threads=self.threads,
                     group_by="column",
                     timeout=self.request_timeout_seconds,
                 )
