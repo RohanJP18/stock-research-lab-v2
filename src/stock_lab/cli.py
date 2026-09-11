@@ -131,7 +131,10 @@ def main() -> int:
         discovery_pool = []
 
     if args.live:
-        provider = CachedDataProvider(YFinanceDataProvider()) if discovery_enabled else YFinanceDataProvider()
+        live_provider = YFinanceDataProvider()
+        if args.full_market:
+            live_provider.threads = 8
+        provider = CachedDataProvider(live_provider) if discovery_enabled else live_provider
     else:
         synthetic_symbols = discovery_pool if discovery_enabled else (symbols or (LeveragedETFConfig().universe if args.leveraged else RunConfig().universe))
         if args.leveraged:
