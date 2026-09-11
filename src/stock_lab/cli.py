@@ -13,12 +13,23 @@ from stock_lab.leveraged import LeveragedETFConfig, LeveragedTacticalEngine
 from stock_lab.models import PortfolioPosition, PortfolioSnapshot, RunConfig
 from stock_lab.report import render_markdown_report
 from stock_lab.trading_calendar import TradingCalendar
+from stock_lab.universe import ListedEquityUniverseProvider
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run Stock Research Lab V2.")
     parser.add_argument("--synthetic", action="store_true", help="Use deterministic synthetic data.")
     parser.add_argument("--live", action="store_true", help="Use yfinance live market history.")
+    parser.add_argument(
+        "--full-market",
+        action="store_true",
+        help="Scan the active US exchange-listed equity universe before the research pipeline.",
+    )
+    parser.add_argument(
+        "--universe-output",
+        default="",
+        help="Write the fetched full-market universe snapshot to this JSON path.",
+    )
     parser.add_argument("--output", default="outputs/latest_run.json")
     parser.add_argument("--symbols", default="")
     parser.add_argument(
@@ -71,6 +82,12 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    discovery_enabled = args.discover or args.full_market
+    if args.full_market and not args.live:
+        parser.error("--full-market requires --live")
+    if args.full_market and args.leveraged:
+        parser.error("--full-market is only supported for the normal stock engine")
+
     if args.verify_report:
         if not args.decision_ledger:
             parser.error("--verify-report requires --decision-ledger")
@@ -87,10 +104,23 @@ def main() -> int:
     positions = _load_positions(Path(args.positions_file)) if args.positions_file else []
     position_symbols = [position.symbol for position in positions]
 
-    if args.discover:
+    universe_snapshot = None
+    universe_symbols: list[str] = []
+    if args.full_market:
+        universe_snapshot = ListedEquityUniverseProvider().fetch()
+        universe_symbols = universe_snapshot.symbols
+        universe_path = Path(args.universe_output) if args.universe_output else Path(args.output).with_suffix(".universe.json")
+        universe_path.parent.mkdir(parents=True, exist_ok=True)
+        universe_path.write_text(json.dumps(universe_snapshot.to_dict(), indent=2), encoding="utf-8")
+        print(f"Full-market universe: {len(universe_symbols)} symbols")
+        print(f"Universe snapshot: {universe_path}")
+
+    if discovery_enabled:
         if args.max_discovered_symbols < 1:
             parser.error("--max-discovered-symbols must be positive")
-        if discovery_symbols:
+        if args.full_market:
+            discovery_pool = universe_symbols
+        elif discovery_symbols:
             discovery_pool = discovery_symbols
         elif args.leveraged:
             discovery_pool = symbols or LeveragedETFConfig().universe
@@ -101,9 +131,9 @@ def main() -> int:
         discovery_pool = []
 
     if args.live:
-        provider = CachedDataProvider(YFinanceDataProvider()) if args.discover else YFinanceDataProvider()
+        provider = CachedDataProvider(YFinanceDataProvider()) if discovery_enabled else YFinanceDataProvider()
     else:
-        synthetic_symbols = discovery_pool if args.discover else (symbols or (LeveragedETFConfig().universe if args.leveraged else RunConfig().universe))
+        synthetic_symbols = discovery_pool if discovery_enabled else (symbols or (LeveragedETFConfig().universe if args.leveraged else RunConfig().universe))
         if args.leveraged:
             synthetic_symbols = ["QQQ", "SPY"] + [symbol for symbol in synthetic_symbols if symbol not in {"QQQ", "SPY"}]
         provider = SyntheticDataProvider(
@@ -127,7 +157,7 @@ def main() -> int:
 
     discovery_summary = None
     discovered_symbols = symbols
-    if args.discover:
+    if discovery_enabled:
         discovery_histories = provider.get_price_history(
             discovery_pool,
             lookback_days=max(args.lookback_days, DiscoveryConfig().min_history_rows + 20),
@@ -141,17 +171,33 @@ def main() -> int:
             previous_universe=previous_universe or symbols,
             required_latest=required_latest if args.live else None,
         )
-        discovered_symbols = discovery_report.selected_symbols
+        discovered_symbols = (
+            [candidate.symbol for candidate in discovery_report.candidates]
+            if args.full_market
+            else discovery_report.selected_symbols
+        )
         if not discovered_symbols:
             raise ValueError("Discovery produced no usable symbols; no research run was executed.")
         discovery_summary = discovery_report.to_dict()
+        if universe_snapshot is not None:
+            provider_failures = sorted(set(universe_symbols).difference(discovery_histories))
+            discovery_summary["universe_scan"] = {
+                "source": "Nasdaq Trader symbol directories",
+                "requested_symbols": len(universe_symbols),
+                "histories_returned": len(discovery_histories),
+                "usable_symbols": len(discovery_report.candidates),
+                "provider_failure_count": len(provider_failures),
+                "provider_failures": provider_failures,
+                "excluded_non_equity_count": universe_snapshot.excluded_count,
+                "snapshot_path": str(universe_path),
+            }
         discovery_path = Path(args.discovery_output) if args.discovery_output else Path(args.output).with_suffix(".discovery.json")
         discovery_path.parent.mkdir(parents=True, exist_ok=True)
         discovery_path.write_text(json.dumps(discovery_summary, indent=2), encoding="utf-8")
         print(f"Discovery shortlist: {', '.join(discovered_symbols)}")
         print(f"Discovery report: {discovery_path}")
 
-    run_symbols = discovered_symbols if args.discover else symbols
+    run_symbols = discovered_symbols if discovery_enabled else symbols
 
     if args.leveraged:
         config = LeveragedETFConfig(

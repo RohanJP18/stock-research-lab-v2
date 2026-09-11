@@ -258,6 +258,29 @@ the source universe. The built-in seed list is useful for a first pass, but it
 is not a complete exchange-wide scanner; a production full-market scan needs a
 complete symbol-universe provider plus earnings/news/fundamental feeds.
 
+To scan the current US exchange-listed equity universe, excluding ETFs, funds,
+warrants, units, notes, preferreds, and test issues, run:
+
+```bash
+PYTHONPATH=src python3 -m stock_lab.cli \
+  --live \
+  --full-market \
+  --account-value 1000 \
+  --buying-power 1000 \
+  --cash 1000 \
+  --first-week-budget 200 \
+  --universe-output outputs/us_equity_universe.json \
+  --output outputs/full_market_run.json
+```
+
+The command downloads Nasdaq Trader's Nasdaq-listed and other-listed symbol
+directories, writes the exact universe snapshot, batches historical downloads,
+records data-provider failures, runs every usable symbol through discovery and
+the normal scoring/backtest/risk pipeline, and keeps execution human-gated.
+`--max-discovered-symbols` limits ordinary discovery runs but does not truncate
+`--full-market`; full-market mode sends every symbol that passes data-quality
+filters into the downstream engine.
+
 ## Leveraged ETF Tactical Sleeve
 
 The leveraged mode is a separate experimental sleeve for short-term, high-risk

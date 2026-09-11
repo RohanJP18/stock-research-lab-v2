@@ -73,6 +73,8 @@ class SyntheticDataProvider(DataProvider):
 @dataclass
 class YFinanceDataProvider(DataProvider):
     auto_adjust: bool = True
+    batch_size: int = 50
+    last_failures: dict[str, str] = field(default_factory=dict)
 
     def get_price_history(self, symbols: Iterable[str], lookback_days: int) -> PriceHistory:
         try:
@@ -80,24 +82,60 @@ class YFinanceDataProvider(DataProvider):
         except ImportError as exc:
             raise RuntimeError("Install the live extra to use yfinance: pip install '.[live]'") from exc
 
+        requested = list(dict.fromkeys(str(symbol).strip().upper() for symbol in symbols if str(symbol).strip()))
         period = f"{max(lookback_days, 30)}d"
         histories: PriceHistory = {}
-        for symbol in symbols:
-            frame = yf.download(
-                symbol,
-                period=period,
-                interval="1d",
-                auto_adjust=self.auto_adjust,
-                progress=False,
-                threads=False,
-            )
-            if frame.empty:
-                continue
+        self.last_failures = {}
+        batch_size = max(1, int(self.batch_size))
+        for start in range(0, len(requested), batch_size):
+            batch = requested[start : start + batch_size]
+            try:
+                frame = yf.download(
+                    batch if len(batch) > 1 else batch[0],
+                    period=period,
+                    interval="1d",
+                    auto_adjust=self.auto_adjust,
+                    progress=False,
+                    threads=False,
+                    group_by="column",
+                )
+                if frame.empty:
+                    raise ValueError("empty_download")
+                for symbol in batch:
+                    self._add_history(histories, frame, symbol)
+            except Exception as exc:
+                for symbol in batch:
+                    try:
+                        frame = yf.download(
+                            symbol,
+                            period=period,
+                            interval="1d",
+                            auto_adjust=self.auto_adjust,
+                            progress=False,
+                            threads=False,
+                            group_by="column",
+                        )
+                        if frame.empty:
+                            raise ValueError("empty_download")
+                        self._add_history(histories, frame, symbol)
+                    except Exception as single_exc:
+                        self.last_failures[symbol] = str(single_exc or exc)
+        for symbol in requested:
+            if symbol not in histories and symbol not in self.last_failures:
+                self.last_failures[symbol] = "no_usable_history"
+        return histories
+
+    def _add_history(self, histories: PriceHistory, frame: pd.DataFrame, symbol: str) -> None:
+        try:
             close = self._series(frame, "Close", symbol)
             volume = self._series(frame, "Volume", symbol) if self._has_column(frame, "Volume") else pd.Series(0, index=frame.index)
             normalized = pd.DataFrame({"Close": close, "Volume": volume}).dropna()
-            histories[symbol] = self._drop_incomplete_session(normalized)
-        return histories
+            normalized = self._drop_incomplete_session(normalized)
+            if normalized.empty:
+                raise ValueError("no_usable_history")
+            histories[symbol] = normalized
+        except Exception as exc:
+            self.last_failures[symbol] = str(exc)
 
     def _drop_incomplete_session(self, frame: pd.DataFrame) -> pd.DataFrame:
         state = TradingCalendar().session_state()
@@ -114,7 +152,12 @@ class YFinanceDataProvider(DataProvider):
 
     def _series(self, frame: pd.DataFrame, name: str, symbol: str) -> pd.Series:
         if isinstance(frame.columns, pd.MultiIndex):
-            value = frame[(name, symbol)] if (name, symbol) in frame.columns else frame[name].iloc[:, 0]
+            if (name, symbol) in frame.columns:
+                value = frame[(name, symbol)]
+            elif name in frame.columns.get_level_values(0) and len(frame[name].columns) == 1:
+                value = frame[name].iloc[:, 0]
+            else:
+                raise KeyError(f"{symbol} has no {name} column in the batch download")
         else:
             value = frame[name]
         if isinstance(value, pd.DataFrame):
