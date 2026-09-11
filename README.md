@@ -112,6 +112,7 @@ separate final step after exact user approval.
 ## Run Tests
 
 ```bash
+python3 -m pip install --upgrade pip
 python3 -m pip install -e ".[dev,live]"
 python3 -m pytest
 ```
